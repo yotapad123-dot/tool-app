@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>工具 QR貸出・返却</title>
+  <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background-color: #f0f2f5;
+      margin: 0;
+      padding: 15px;
+      color: #333;
+    }
+    .container { max-width: 500px; margin: 0 auto; }
+    .card {
+      background: #fff;
+      padding: 18px;
+      border-radius: 12px;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+    }
+    h2 { margin-top: 0; font-size: 1.3rem; text-align: center; color: #1a73e8; }
+    #reader {
+      width: 100%;
+      border-radius: 8px;
+      overflow: hidden;
+      margin-bottom: 10px;
+      background: #000;
+    }
+    .mode-switch { display: flex; gap: 10px; margin-bottom: 15px; }
+    .mode-btn {
+      flex: 1; padding: 12px; border: 2px solid #1a73e8; border-radius: 8px;
+      font-weight: bold; font-size: 1rem; cursor: pointer; background: #fff; color: #1a73e8;
+    }
+    .mode-btn.active { background: #1a73e8; color: #fff; }
+    label { display: block; font-weight: bold; margin-top: 12px; margin-bottom: 4px; font-size: 0.9rem; }
+    input {
+      width: 100%; padding: 11px; border: 1px solid #ccc; border-radius: 6px;
+      font-size: 1rem; box-sizing: border-box;
+    }
+    .btn-scan {
+      width: 100%; padding: 13px; background-color: #34495e; color: #fff;
+      border: none; border-radius: 8px; font-weight: bold; font-size: 1rem;
+      cursor: pointer; margin-bottom: 10px;
+    }
+    .btn-scan.scanning { background-color: #c0392b; }
+    .btn-submit {
+      width: 100%; padding: 15px; margin-top: 20px; border: none; border-radius: 8px;
+      background-color: #2ecc71; color: white; font-size: 1.1rem; font-weight: bold; cursor: pointer;
+    }
+    .btn-submit.return-mode { background-color: #e67e22; }
+    .btn-submit:disabled { background-color: #95a5a6; }
+    #statusMsg {
+      margin-top: 14px; padding: 12px; border-radius: 6px;
+      text-align: center; font-weight: bold; display: none;
+    }
+    .msg-ok { background: #d4edda; color: #155724; }
+    .msg-err { background: #f8d7da; color: #721c24; }
+  </style>
+</head>
+<body>
+
+<div class="container">
+  <div class="card">
+    <h2>🔧 工具 QR貸出・返却</h2>
+
+    <div class="mode-switch">
+      <button type="button" id="btnCheckoutMode" class="mode-btn active" onclick="setMode('checkout')">持ち出し登録</button>
+      <button type="button" id="btnReturnMode" class="mode-btn" onclick="setMode('return')">返却する</button>
+    </div>
+
+    <button type="button" id="cameraBtn" class="btn-scan" onclick="toggleCamera()">📷 カメラ起動</button>
+    <div id="reader"></div>
+
+    <label>管理番号（QR自動入力）</label>
+    <input type="text" id="toolId" placeholder="例: TL-001">
+
+    <label>工具名（QR自動入力）</label>
+    <input type="text" id="toolName" placeholder="例: インパクトドライバー 18V">
+
+    <div id="checkoutFields">
+      <label>担当者名（名前）</label>
+      <input type="text" id="userName" placeholder="例: 山田 太郎">
+
+      <label>持ち出し日</label>
+      <input type="date" id="checkoutDate">
+
+      <label>返却予定日</label>
+      <input type="date" id="returnDueDate">
+    </div>
+
+    <button type="button" id="submitBtn" class="btn-submit" onclick="submitForm()">シートに持ち出し登録する</button>
+    <div id="statusMsg"></div>
+  </div>
+</div>
+
+<script>
+  // ★ステップ1でコピーしたGASの「ウェブアプリ URL」をここに貼り付けてください
+  const GAS_WEB_APP_URL = 'https://script.google.com/macros/s/XXXXXXXXXXXX/exec';
+
+  let currentMode = 'checkout';
+  let html5QrCode = null;
+  let isScanning = false;
+
+  window.onload = function() {
+    const today = new Date();
+    const due = new Date();
+    due.setDate(today.getDate() + 3);
+    document.getElementById('checkoutDate').value = today.toISOString().slice(0, 10);
+    document.getElementById('returnDueDate').value = due.toISOString().slice(0, 10);
+
+    const savedName = localStorage.getItem('toolAppUserName');
+    if (savedName) document.getElementById('userName').value = savedName;
+  };
+
+  function setMode(mode) {
+    currentMode = mode;
+    const checkoutFields = document.getElementById('checkoutFields');
+    const submitBtn = document.getElementById('submitBtn');
+
+    if (mode === 'checkout') {
+      document.getElementById('btnCheckoutMode').classList.add('active');
+      document.getElementById('btnReturnMode').classList.remove('active');
+      checkoutFields.style.display = 'block';
+      submitBtn.innerText = 'シートに持ち出し登録する';
+      submitBtn.classList.remove('return-mode');
+    } else {
+      document.getElementById('btnCheckoutMode').classList.remove('active');
+      document.getElementById('btnReturnMode').classList.add('active');
+      checkoutFields.style.display = 'none';
+      submitBtn.innerText = 'この工具を返却済みにする';
+      submitBtn.classList.add('return-mode');
+    }
+  }
+
+  async function toggleCamera() {
+    const camBtn = document.getElementById('cameraBtn');
+    if (!html5QrCode) {
+      html5QrCode = new Html5Qrcode("reader");
+    }
+
+    if (isScanning) {
+      await html5QrCode.stop();
+      isScanning = false;
+      camBtn.innerText = '📷 カメラ起動';
+      camBtn.classList.remove('scanning');
+      return;
+    }
+
+    try {
+      await html5QrCode.start(
+        { facingMode: "environment" },
+        { fps: 10, qrbox: { width: 220, height: 220 } },
+        async (decodedText) => {
+          const parts = decodedText.split(',');
+          document.getElementById('toolId').value = parts[0] ? parts[0].trim() : '';
+          document.getElementById('toolName').value = parts[1] ? parts[1].trim() : '';
+          await html5QrCode.stop();
+          isScanning = false;
+          camBtn.innerText = '📷 カメラ起動';
+          camBtn.classList.remove('scanning');
+          showMsg('QRコードを読み取りました！', true);
+        },
+        () => {}
+      );
+      isScanning = true;
+      camBtn.innerText = '⏹ カメラ停止';
+      camBtn.classList.add('scanning');
+    } catch (err) {
+      showMsg('カメラを起動できませんでした。SafariやChromeで開いているか、カメラ権限が「許可」になっているか確認してください。', false);
+    }
+  }
+
+  async function submitForm() {
+    const toolId = document.getElementById('toolId').value.trim();
+    const toolName = document.getElementById('toolName').value.trim();
+    const submitBtn = document.getElementById('submitBtn');
+
+    if (!toolId) {
+      showMsg('QRを読み取るか、管理番号を入力してください。', false);
+      return;
+    }
+
+    let bodyData = { mode: currentMode, toolId, toolName };
+
+    if (currentMode === 'checkout') {
+      const userName = document.getElementById('userName').value.trim();
+      const checkoutDate = document.getElementById('checkoutDate').value;
+      const returnDueDate = document.getElementById('returnDueDate').value;
+
+      if (!userName || !checkoutDate || !returnDueDate) {
+        showMsg('名前・持ち出し日・返却予定日をすべて入力してください。', false);
+        return;
+      }
+      localStorage.setItem('toolAppUserName', userName);
+      bodyData = { ...bodyData, userName, checkoutDate, returnDueDate };
+    }
+
+    submitBtn.disabled = true;
+    submitBtn.innerText = '送信中...';
+
+    try {
+      const res = await fetch(https://script.google.com/macros/s/AKfycbxvz0iHNYGqRJNhmuiM9OffJvWAE-E6bQCElv1scshrjtWWwCvkfl7S5DEkBJAXeD0Lig/exec, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(bodyData)
+      });
+      const result = await res.json();
+      showMsg(result.message, result.success);
+      if (result.success) {
+        document.getElementById('toolId').value = '';
+        document.getElementById('toolName').value = '';
+      }
+    } catch (err) {
+      showMsg('送信エラー: ' + err.message, false);
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.innerText = currentMode === 'checkout' ? 'シートに持ち出し登録する' : 'この工具を返却済みにする';
+    }
+  }
+
+  function showMsg(text, isOk) {
+    const el = document.getElementById('statusMsg');
+    el.innerText = text;
+    el.className = isOk ? 'msg-ok' : 'msg-err';
+    el.style.display = 'block';
+  }
+</script>
+
+</body>
+</html>
